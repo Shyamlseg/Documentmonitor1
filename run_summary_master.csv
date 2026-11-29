@@ -599,3 +599,4 @@ run_number,date,run_mode,url_file,total_urls_processed,total_documents_captured,
 598,2026-11-28 01:18:50,full,p2_p3_total,2418,39590,5,2680,250,151,0,true,output.csv,,capture_issues_p2_p3_latest.csv
 599,2026-11-28 22:55:16,full,p1_total,2331,62693,3,2428,56,38,7,true,output.csv,,capture_issues.csv
 600,2026-11-28 23:54:29,full,p2_p3_total,2418,42618,4,2580,206,105,1,true,output.csv,,capture_issues_p2_p3_latest.csv
+601,2026-11-29 22:59:36,full,p1_total,2331,58953,3,2509,66,69,0,true,output.csv,,capture_issues.csv
