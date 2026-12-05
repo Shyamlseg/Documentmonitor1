@@ -608,3 +608,4 @@ run_number,date,run_mode,url_file,total_urls_processed,total_documents_captured,
 607,2026-12-03 18:06:26,full,p1_total,2331,55218,109,2480,76,78,0,true,output.csv,,capture_issues.csv
 608,2026-12-03 19:09:39,full,p2_p3_total,2418,44865,15,3045,185,144,21,true,output.csv,,capture_issues_p2_p3_latest.csv
 609,2026-12-04 23:24:45,full,p1_total,2331,57998,18,2489,66,70,39,true,output.csv,,capture_issues.csv
+610,2026-12-05 00:24:26,full,p2_p3_total,2418,48380,26,2949,163,105,19,true,output.csv,,capture_issues_p2_p3_latest.csv
