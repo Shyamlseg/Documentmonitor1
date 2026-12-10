@@ -7,6 +7,8 @@ import time
 import json
 import hashlib
 from collections import Counter
+from page_titles import extract_documents
+from publisher_lists import asian_paints_list, feed_documents
 from browser_pool import browser_events
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -34,6 +36,7 @@ source_page_fingerprints = {}
 DEFER_BROWSER = False
 browser_jobs = {}
 BROWSER_PROGRESS_CALLBACK = None
+BROWSER_TITLE_CALLBACK = None
 
 ENABLE_BROWSER_FALLBACK = os.environ.get("ENABLE_BROWSER_FALLBACK", "true").strip().lower() == "true"
 # Seconds (at most 30% of the remaining browser time) the custom year-dropdown phase may use per page.
@@ -164,7 +167,7 @@ def record_link_document(source_url, title, document_url):
         return
     link_documents.append({
         "source_url": source_url,
-        "document_title": limit_document_title_words(title or "Unknown Title", max_words=20),
+        "document_title": title or "Unknown Title",
         "document_url": document_url
     })
 
@@ -590,7 +593,7 @@ def queue_known_document_if_new(doc):
         known_documents_to_append.append({
         "first_seen_date": current_date,
         "company": doc.get("company", ""),
-        "document_title": limit_document_title_words(doc.get("document_title", "Unknown Title"), max_words=20),
+        "document_title": doc.get("document_title", "Unknown Title"),
         "document_url": document_url,
         "source_run_mode": RUN_MODE
     })
@@ -843,69 +846,6 @@ def is_bad_title(text):
     return False
 
 
-def title_quality_score(title):
-    """
-    Score title quality.
-    Higher score means title is more descriptive.
-    """
-
-    title = normalize_text(title)
-
-    if not title:
-        return 0
-
-    if is_bad_title(title):
-        return 0
-
-    score = 0
-
-    score += min(len(title), 80)
-
-    useful_words = [
-        "annual",
-        "quarter",
-        "quarterly",
-        "interim",
-        "sustainability",
-        "esg",
-        "climate",
-        "governance",
-        "financial",
-        "statement",
-        "report",
-        "results",
-        "presentation",
-        "proxy",
-        "agm",
-        "csr",
-        "brsr",
-        "modern slavery",
-        "committee",
-        "charter",
-        "policy"
-    ]
-
-    lower = title.lower()
-
-    for word in useful_words:
-        if word in lower:
-            score += 12
-
-    if re.search(r"\b20\d{2}\b", title):
-        score += 15
-
-    if re.search(r"\b(q[1-4]|h1|h2|fy|year[-\s]?end|annual)\b", lower):
-        score += 10
-
-    if len(title) > 160:
-        score -= 30
-
-    if is_generic_action_title(title):
-        score -= 100
-
-    return score
-
-
 def is_image_or_asset_url(url):
     lower = url.lower().split("?")[0]
     return lower.endswith(IMAGE_OR_ASSET_EXTENSIONS)
@@ -942,128 +882,6 @@ def clean_title_from_url(url):
         return ""
 
     return filename
-
-
-def choose_best_title_from_candidates(candidates):
-    valid_candidates = []
-
-    for candidate in candidates:
-        title = normalize_text(candidate.get("title", ""))
-        source = candidate.get("source", "unknown")
-
-        if not title:
-            continue
-
-        score = title_quality_score(title)
-
-        if score <= 0:
-            continue
-
-        valid_candidates.append({
-            "title": title,
-            "source": source,
-            "score": score
-        })
-
-    if not valid_candidates:
-        return {
-            "title": "Unknown Title",
-            "source": "unknown",
-            "score": 0
-        }
-
-    valid_candidates.sort(key=lambda x: x["score"], reverse=True)
-
-    return valid_candidates[0]
-
-
-def choose_best_title_from_text_and_url(text_title, url_title):
-    candidates = [
-        {
-            "title": text_title,
-            "source": "browser_or_html_text"
-        },
-        {
-            "title": url_title,
-            "source": "url"
-        }
-    ]
-
-    return choose_best_title_from_candidates(candidates)
-
-
-def collect_text_candidates_from_container(container):
-    candidates = []
-
-    if not container:
-        return candidates
-
-    for element in container.find_all(
-        ["td", "th", "p", "span", "div", "h1", "h2", "h3", "h4", "strong", "a"],
-        recursive=True
-    ):
-        text = normalize_text(element.get_text(" ", strip=True))
-
-        if not is_bad_title(text):
-            candidates.append(text)
-
-    for text in container.stripped_strings:
-        text = normalize_text(text)
-
-        if not is_bad_title(text):
-            candidates.append(text)
-
-    unique_candidates = []
-    seen_texts = set()
-
-    for candidate in candidates:
-        key = candidate.lower()
-
-        if key not in seen_texts:
-            seen_texts.add(key)
-            unique_candidates.append(candidate)
-
-    return unique_candidates
-
-
-def get_title_from_html_context(link):
-    row = link.find_parent("tr")
-    if row:
-        row_candidates = collect_text_candidates_from_container(row)
-
-        if row_candidates:
-            return max(row_candidates, key=len)
-
-    li = link.find_parent("li")
-    if li:
-        li_candidates = collect_text_candidates_from_container(li)
-
-        if li_candidates:
-            return max(li_candidates, key=len)
-
-    current = link.parent
-    levels_checked = 0
-
-    while current and levels_checked < 5:
-        if current.name in ["div", "section", "article", "p"]:
-            block_candidates = collect_text_candidates_from_container(current)
-
-            if block_candidates:
-                return max(block_candidates, key=len)
-
-        current = current.parent
-        levels_checked += 1
-
-    return ""
-
-
-def get_link_text_title(link):
-    text = normalize_text(link.get_text(" ", strip=True))
-
-    if is_bad_title(text):
-        return ""
-
-    return text
 
 
 def normalize_url_key(url):
@@ -1356,8 +1174,6 @@ def save_url_status_file():
         writer = csv.DictWriter(status_file, fieldnames=URL_STATUS_FIELDNAMES)
         writer.writeheader()
         writer.writerows(final_rows)
-def is_static_file_link(url):
-    return "/static-files/" in url.lower()
 
 
 def mark_document_seen(document_url):
@@ -1376,81 +1192,24 @@ def mark_document_seen(document_url):
     return True
 
 
-def get_best_title_with_source(link, full_url, source_url):
-    link_text = get_link_text_title(link)
-    url_title = clean_title_from_url(full_url)
-    # A clear local label avoids repeatedly walking large ancestor subtrees.
-    if link_text and len(link_text.split()) <= 20 and title_quality_score(link_text) >= title_quality_score(url_title):
-        return {"title": link_text, "source": "link_text", "score": title_quality_score(link_text)}
-    html_title = get_title_from_html_context(link)
-
-    candidates = []
-
-    if is_static_file_link(full_url):
-        candidates.extend([
-            {
-                "title": html_title,
-                "source": "html_context_static_file"
-            },
-            {
-                "title": link_text,
-                "source": "link_text_static_file"
-            },
-            {
-                "title": url_title,
-                "source": "url_static_file"
-            }
-        ])
-    else:
-        candidates.extend([
-            {
-                "title": url_title,
-                "source": "url"
-            },
-            {
-                "title": html_title,
-                "source": "html_context"
-            },
-            {
-                "title": link_text,
-                "source": "link_text"
-            }
-        ])
-
-    if "space42.ai" in source_url.lower() and url_title and not is_bad_title(url_title):
-        return {
-            "title": url_title,
-            "source": "url_space42",
-            "score": title_quality_score(url_title)
-        }
-
-    best = choose_best_title_from_candidates(candidates)
-
-    if not best["title"] or best["title"] == "Unknown Title":
-        parsed = urlparse(full_url)
-        filename = parsed.path.split("/")[-1]
-        filename = unquote(filename)
-        filename = html.unescape(filename)
-        filename = filename.split("?")[0]
-        filename = filename.replace(".pdf", "")
-        filename = filename.replace(".ashx", "")
-        filename = filename.replace("-", " ")
-        filename = filename.replace("_", " ")
-        filename = normalize_text(filename)
-
-        if filename and not is_bad_title(filename):
-            return {
-                "title": filename,
-                "source": "fallback_filename",
-                "score": title_quality_score(filename)
-            }
-
-    return best
-
-
-def get_best_text(link, full_url, source_url):
-    best = get_best_title_with_source(link, full_url, source_url)
-    return best["title"]
+def published_title_index(base_url, markup, known_urls=(), extra_documents=()):
+    """Select a publisher label for each document identity used by the monitor."""
+    if not markup.strip():
+        return {}
+    documents = extract_documents(base_url, markup, known_pdf_urls=known_urls)
+    index = {}
+    ranks = {}
+    status_rank = {"matched": 4, "composed": 3, "period_only": 2, "filename_only": 1}
+    for doc in [*documents, *extra_documents]:
+        if not doc.title:
+            continue
+        key = normalize_url_key(doc.pdf_url)
+        rank = (status_rank.get(doc.status, 0),
+                urlparse(doc.published_url).fragment.lower() in ("", "page=1"))
+        if key not in ranks or rank > ranks[key]:
+            ranks[key] = rank
+            index[key] = (doc.title, doc.title_source)
+    return index
 
 
 def is_document_link(url):
@@ -1660,20 +1419,39 @@ def get_iframe_soups(source_url, soup):
 def extract_links_from_soup(soup, base_url, source_url, seen, label="KEPT"):
     docs_found = []
 
-    links = list(soup.find_all("a"))
-    extra_urls = set()
+    publishing_url = base_url
+    markup = str(soup)
+    base = soup.find("base", href=True)
+    if base:
+        base_url = urljoin(base_url, base["href"])
+    feed_docs = []
+    try:
+        report_list = asian_paints_list(base_url, markup) if markup.strip() else None
+        if report_list:
+            response = fetch_url(report_list.url)
+            if response is None:
+                raise ValueError("The publisher report list could not be fetched")
+            response.raise_for_status()
+            feed_docs = feed_documents(base_url, report_list, response.json())
+    except (requests.RequestException, ValueError) as error:
+        add_issue(source_url, "PUBLISHER_LIST_ERROR", error_message=str(error))
+
+    links = list(soup.find_all(["a", "area"]))
+    extra_urls = {doc.pdf_url for doc in feed_docs}
     for tag in soup.find_all(True):
-        for attr in ("data-href", "data-url", "data-file", "data-download", "data-src", "src"):
+        for attr in ("data-href", "data-url", "data-file", "data-download", "data-src", "data-link", "data-pdf", "data-pdf-url", "data-download-url", "src", "data"):
             value = tag.get(attr)
             if isinstance(value, str) and (is_document_link(value) or download_candidate(value)):
                 extra_urls.add(value)
         extra_urls.update(embedded_pdf_links(tag.get("onclick", "")))
     for script in soup.find_all("script"):
         extra_urls.update(embedded_pdf_links(script.string or script.get_text()))
-    for value in extra_urls:
+    for value in sorted(extra_urls):
         synthetic = soup.new_tag("a", href=value)
         links.append(synthetic)
 
+    candidates = []
+    confirmed = {}
     for link in links:
         href = link.get("href")
 
@@ -1684,17 +1462,28 @@ def extract_links_from_soup(soup, base_url, source_url, seen, label="KEPT"):
         href_lower = full_url.lower()
         is_pdf = is_document_link(full_url)
         if not is_pdf and (download_candidate(full_url) or link.has_attr("download")):
-            is_pdf = normalize_url_key(full_url) in known_document_urls or confirms_pdf(full_url)
+            if full_url not in confirmed:
+                confirmed[full_url] = normalize_url_key(full_url) in known_document_urls or confirms_pdf(full_url)
+            is_pdf = confirmed[full_url]
 
         if not is_pdf and not ENABLE_RAW_LINKS:
             continue
         if is_pdf and normalize_url_key(full_url) in seen:
             continue
 
-        title_info = get_best_title_with_source(link, full_url, source_url)
-        title = title_info["title"]
-        title_source = title_info["source"]
-        title = limit_document_title_words(title, max_words=20)
+        candidates.append((link, full_url, is_pdf))
+
+    title_index = published_title_index(
+        publishing_url, markup, (url for _, url, is_pdf in candidates if is_pdf), feed_docs
+    ) if candidates else {}
+    for link, full_url, is_pdf in candidates:
+        href_lower = full_url.lower()
+        if is_pdf and normalize_url_key(full_url) in seen:
+            continue
+        if is_pdf:
+            title, title_source = title_index.get(normalize_url_key(full_url), ("Unknown Title", "no_local_title"))
+        else:
+            title, title_source = link.get_text(" ", strip=True), "link_text"
         if ENABLE_RAW_LINKS:
             raw_links.append({
             "company": source_url,
@@ -1763,64 +1552,27 @@ def scan_http_pagination(soup, base_url, source_url, seen):
 
 
 def extract_title_from_playwright_element(element):
+    """Resolve click-only controls with the same local-context rules as ordinary links."""
     try:
-        title = element.evaluate(
-            """
-            el => {
-                const bad = new Set(["view", "download", "open", "read", "click", "pdf"]);
-                function clean(t) {
-                    return (t || "").replace(/\\s+/g, " ").trim();
-                }
-
-                function isBad(t) {
-                    if (!t) return true;
-                    const l = t.toLowerCase();
-                    if (bad.has(l)) return true;
-                    if (t.length < 6) return true;
-                    if (/^\\d{1,2}\\s+\\w+,\\s+\\d{4}$/.test(t)) return true;
-                    if (!/[A-Za-z]/.test(t)) return true;
-                    if (/^download\\s*(pdf|report|document)?/i.test(t)) return true;
-                    if (/^view\\s*(pdf|report|document)?/i.test(t)) return true;
-                    if (/opens? in (a )?new (window|tab)/i.test(t)) return true;
-                    return false;
-                }
-
-                const containers = [
-                    el.closest("tr"),
-                    el.closest("li"),
-                    el.closest("article"),
-                    el.closest("section"),
-                    el.closest("div")
-                ].filter(Boolean);
-
-                for (const c of containers) {
-                    const texts = Array.from(c.querySelectorAll("td, th, h1, h2, h3, h4, p, span, div, strong, a"))
-                        .map(x => clean(x.innerText))
-                        .filter(x => !isBad(x));
-
-                    if (texts.length > 0) {
-                        texts.sort((a, b) => b.length - a.length);
-                        return texts[0];
-                    }
-                }
-
-                const own = clean(el.innerText);
-                if (!isBad(own)) return own;
-
-                return "";
-            }
-            """
-        )
-
-        title = normalize_text(title)
-
-        if title and not is_bad_title(title):
-            return title
-
+        markup = element.evaluate("""el => {
+            const root = el.closest("table,article,li,figure,[class~=card]") ||
+                el.parentElement?.parentElement || el;
+            const clone = root.cloneNode(true);
+            const path = [];
+            for (let n = el; n !== root; n = n.parentElement)
+                path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+            let target = clone;
+            for (const i of path) target = target.children[i];
+            target.removeAttribute("href");
+            target.setAttribute("data-pdf", "https://click.invalid/target.pdf");
+            return clone.outerHTML;
+        }""")
+        marker = "https://click.invalid/target.pdf"
+        return published_title_index(marker, markup).get(normalize_url_key(marker), ("", ""))[0]
+    except BrowserBudgetExceeded:
+        raise
     except Exception:
-        pass
-
-    return ""
+        return ""
 
 
 def should_trigger_report_card_fallback(soup, docs_captured_for_url):
@@ -1882,39 +1634,35 @@ def browser_click_capture(source_url, existing_keys):
 
     print("Running enhanced browser fallback for failed/zero-doc/hash page...")
 
-    def add_doc_from_url(found_url, title_hint="", confirmed_pdf=False):
+    captured = {}
+    updated = set()
+
+    def add_doc_from_url(found_url, title_hint="", confirmed_pdf=False, title_source="click_control"):
         full_url = urljoin(source_url, found_url)
         key = normalize_url_key(full_url)
 
         if key in existing_keys:
+            if title_hint and key not in updated:
+                row = captured.get(key)
+                if row is None or row["document_title"] == "Unknown Title":
+                    change = {"company": source_url, "document_url": full_url,
+                              "document_title": title_hint, "document_title_source": title_source}
+                    if row is not None:
+                        row.update(change)
+                    if BROWSER_TITLE_CALLBACK:
+                        BROWSER_TITLE_CALLBACK(change)
+                    updated.add(key)
             return
 
         if not confirmed_pdf and not is_click_document_candidate(full_url):
             return
 
         if not mark_document_seen(full_url):
-            print(f"GLOBAL DUPLICATE SKIPPED FROM FALLBACK → {full_url}")
             return
 
-        url_title = clean_title_from_url(full_url)
-
-        # If title_hint is huge container/list text, prefer URL title when available.
-        title_hint_word_count = len(normalize_text(title_hint).split())
-
-        if title_hint_word_count > 20 and url_title:
-            title = url_title
-            title_source = "url_preferred_long_text"
-        else:
-            title_info = choose_best_title_from_text_and_url(title_hint, url_title)
-            title = title_info["title"]
-            title_source = title_info["source"]
-
-        title = limit_document_title_words(title, max_words=20)
-
-        if not title or is_bad_title(title):
-            title = "Unknown Title"
-            title_source = "unknown"
-
+        title = title_hint or "Unknown Title"
+        if not title_hint:
+            title_source = "no_local_title"
         existing_keys.add(key)
 
         print(f"FALLBACK KEPT → {title} [{title_source}]")
@@ -1925,17 +1673,23 @@ def browser_click_capture(source_url, existing_keys):
             "document_title_source": title_source,
             "document_url": full_url
         })
+        captured[key] = fallback_docs[-1]
         if BROWSER_PROGRESS_CALLBACK is not None:
             BROWSER_PROGRESS_CALLBACK(fallback_docs[-1])
 
     def scan_soup_for_links(scan_soup, base_url):
+        publishing_url = base_url
+        base = scan_soup.find("base", href=True)
+        if base:
+            base_url = urljoin(base_url, base["href"])
+        targets = set()
         for script in scan_soup.find_all("script"):
             if time.monotonic() > browser_deadline:
                 raise BrowserBudgetExceeded("Browser source time budget exceeded; capture may be incomplete")
             for value in embedded_pdf_links(script.string or script.get_text()):
                 if time.monotonic() > browser_deadline:
                     raise BrowserBudgetExceeded("Browser source time budget exceeded; capture may be incomplete")
-                add_doc_from_url(urljoin(base_url, value))
+                targets.add(urljoin(base_url, value))
         for tag in scan_soup.find_all(True):
             if time.monotonic() > browser_deadline:
                 raise BrowserBudgetExceeded("Browser source time budget exceeded; capture may be incomplete")
@@ -1944,7 +1698,7 @@ def browser_click_capture(source_url, existing_keys):
                 "src",
                 "data-href",
                 "data-url",
-                "data-link",
+                "data-link", "data-pdf", "data-pdf-url", "data-download-url", "data",
                 "data-file",
                 "data-download",
                 "data-src",
@@ -1978,12 +1732,13 @@ def browser_click_capture(source_url, existing_keys):
                     if not is_click_document_candidate(full_url):
                         continue
 
-                    text_title = normalize_text(tag.get_text(" ", strip=True))
-                    url_title = clean_title_from_url(full_url)
+                    targets.add(full_url)
 
-                    title_info = choose_best_title_from_text_and_url(text_title, url_title)
-
-                    add_doc_from_url(full_url, title_info["title"])
+        if targets:
+            titles = published_title_index(publishing_url, str(scan_soup), targets)
+            for url in sorted(targets):
+                title, source = titles.get(normalize_url_key(url), ("", "no_local_title"))
+                add_doc_from_url(url, title, title_source=source)
 
     def scan_all_rendered_content(page):
         try:
@@ -3299,33 +3054,6 @@ def browser_click_capture(source_url, existing_keys):
 
         try:
             scan_all_rendered_content(page)
-            try:
-                detail_html = page.content()
-                detail_soup = BeautifulSoup(detail_html, "html.parser")
-
-                for tag in detail_soup.find_all(True):
-                    if time.monotonic() > browser_deadline:
-                        raise BrowserBudgetExceeded("Browser source time budget exceeded; capture may be incomplete")
-                    for attr in ["href", "src", "data-href", "data-url", "data-download", "data-file"]:
-                        if time.monotonic() > browser_deadline:
-                            raise BrowserBudgetExceeded("Browser source time budget exceeded; capture may be incomplete")
-                        value = tag.get(attr)
-
-                        if not value:
-                            continue
-
-                        possible_url = urljoin(page.url or source_url, value)
-
-                        if is_click_document_candidate(possible_url):
-                            text_title = normalize_text(tag.get_text(" ", strip=True))
-                            final_title = text_title or title_hint
-
-                            add_doc_from_url(possible_url, final_title)
-
-            except BrowserBudgetExceeded:
-                raise
-            except Exception as detail_scan_error:
-                print(f"Detail page direct document scan error: {detail_scan_error}")
             download_selector = (
                 "a[download], "
                 "a[href*='.pdf'], "
@@ -3355,6 +3083,7 @@ def browser_click_capture(source_url, existing_keys):
                     raise BrowserBudgetExceeded("Browser source time budget exceeded; capture may be incomplete")
                 try:
                     element = download_controls.nth(i)
+                    control_title = extract_title_from_playwright_element(element)
 
                     before_url = page.url
                     captured_url = ""
@@ -3384,7 +3113,7 @@ def browser_click_capture(source_url, existing_keys):
                         captured_url = click_once(page, element)
 
                     if captured_url:
-                        add_doc_from_url(captured_url, title_hint)
+                        add_doc_from_url(captured_url, control_title)
 
                     scan_all_rendered_content(page)
 
@@ -3831,22 +3560,45 @@ def collect_browser_results():
     seconds = max(1, float(os.environ.get("BROWSER_SOURCE_SECONDS", "30")))
     timings = Path(os.environ.get("BROWSER_TIMINGS_FILE", "browser_timings_" + Path(TARGET_URL_FILE).stem + ".jsonl"))
     timings.write_text("")
+    unresolved = {}
+    def track_unknown(row, company_field, url_field, title_field, source_field=None):
+        if row[title_field] == "Unknown Title":
+            key = (row[company_field], normalize_url_key(row[url_field]))
+            unresolved.setdefault(key, []).append((row, title_field, source_field))
+
+    for row in output_data:
+        track_unknown(row, "company", "document_url", "document_title", "document_title_source")
+    for row in link_documents:
+        track_unknown(row, "source_url", "document_url", "document_title")
+    for row in raw_links:
+        track_unknown(row, "company", "url", "text", "title_source")
     recovered = set()
     print(f"BROWSER QUEUE → sources={len(jobs)} workers={workers} hard_limit_seconds={seconds}", flush=True)
     browser_started = time.monotonic()
     for event, job, result in browser_events(jobs, workers=workers, timeout=seconds):
         url = job["source_url"]
+        if event == "title":
+            key = normalize_url_key(result["document_url"])
+            for row, title_field, source_field in unresolved.pop((url, key), ()):
+                row[title_field] = result["document_title"]
+                if source_field:
+                    row[source_field] = result["document_title_source"]
+            continue
         if event == "document":
             # Workers dedupe per source; another source may have published this
             # same PDF first, but this page still successfully discovered it.
             counts[url] += 1
             record_link_document(url, result.get("document_title", ""), result["document_url"])
+            if LINK_DOCUMENTS_FILE:
+                track_unknown(link_documents[-1], "source_url", "document_url", "document_title")
             if mark_document_seen(result["document_url"]):
                 output_data.append(result)
+                track_unknown(result, "company", "document_url", "document_title", "document_title_source")
                 if ENABLE_RAW_LINKS:
                     raw_links.append({"company": url, "text": result["document_title"],
                         "title_source": result.get("document_title_source", "browser_fallback"),
                         "url": result["document_url"]})
+                    track_unknown(raw_links[-1], "company", "url", "text", "title_source")
             continue
         issue_rows.extend(result.get("issues", []))
         if result["outcome"] not in ("complete", "incomplete"):
@@ -4196,10 +3948,7 @@ def build_output_with_previous_non_target_rows(target_source_urls, current_run_o
 
                     final_rows.append({
                         "company": company,
-                        "document_title": limit_document_title_words(
-                            row.get("document_title", "Unknown Title"),
-                            max_words=20
-                        ),
+                        "document_title": row.get("document_title", "Unknown Title"),
                         "document_title_source": row.get("document_title_source", "previous_output_preserved"),
                         "document_url": document_url
                     })
@@ -4222,7 +3971,7 @@ def build_output_with_previous_non_target_rows(target_source_urls, current_run_o
 
         final_rows.append({
             "company": row.get("company", ""),
-            "document_title": limit_document_title_words(row.get("document_title", "Unknown Title"), max_words=20),
+            "document_title": row.get("document_title", "Unknown Title"),
             "document_title_source": row.get("document_title_source", "unknown"),
             "document_url": document_url
         })
@@ -4338,7 +4087,7 @@ if __name__ == "__main__":
                 key = normalize_url_key(url)
                 if key not in existing_diff_urls:
                     new_records.append({"date": current_date, "company": row["company"],
-                        "document_title": limit_document_title_words(row.get("document_title", "Unknown Title"), 20),
+                        "document_title": row.get("document_title", "Unknown Title"),
                         "document_url": url})
                     existing_diff_urls.add(key)
                 log_diff_decision(row.get("document_title", ""), url, row["company"],
@@ -4354,7 +4103,7 @@ if __name__ == "__main__":
             if recent_modified(value, PDF_METADATA_RECENCY_DAYS):
                 if key not in existing_diff_urls:
                     new_records.append({"date": current_date, "company": row["company"],
-                        "document_title": limit_document_title_words(row.get("document_title", "Unknown Title"), 20),
+                        "document_title": row.get("document_title", "Unknown Title"),
                         "document_url": url})
                     existing_diff_urls.add(key)
                 reason = "pdf_modified_date_recent"
