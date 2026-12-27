@@ -651,3 +651,4 @@ run_number,date,run_mode,url_file,total_urls_processed,total_documents_captured,
 650,2026-12-25 22:26:24,full,p2_p3_total,2418,37616,0,3000,233,184,5,true,output.csv,,capture_issues_p2_p3_latest.csv
 651,2026-12-26 20:14:39,full,p1_total,2306,53221,4,2746,132,133,0,true,output.csv,,capture_issues.csv
 652,2026-12-26 21:10:47,full,p2_p3_total,2418,39671,1,3056,208,173,34,true,output.csv,,capture_issues_p2_p3_latest.csv
+653,2026-12-27 20:38:50,full,p1_total,2306,52863,6,2735,115,115,0,true,output.csv,,capture_issues.csv
